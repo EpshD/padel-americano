@@ -1,0 +1,16 @@
+{
+  "name": "Padel Americano",
+  "short_name": "Americano",
+  "description": "Турнир Американо по падел-теннису: расписание пар, счёт матчей и турнирная таблица.",
+  "lang": "ru",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0c0e",
+  "theme_color": "#0b0c0e",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Padel Americano">
+  <rect width="512" height="512" rx="114" fill="#0b0c0e"/>
+  <circle cx="256" cy="256" r="152" fill="#d1f54d"/>
+  <g fill="none" stroke="#0b0c0e" stroke-width="18" stroke-linecap="round">
+    <path d="M128 174C202 216 202 296 128 338"/>
+    <path d="M384 174C310 216 310 296 384 338"/>
+  </g>
+</svg>
