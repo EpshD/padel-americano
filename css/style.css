@@ -464,6 +464,112 @@ textarea.input { padding: var(--sp-3) var(--sp-4); min-height: 180px; line-heigh
 }
 .name-row .input { background: transparent; padding: 0; min-height: 36px; }
 
+/* --- Тайминг --------------------------------------------------------------- */
+/* Состояние читается цветом всей полосы: на корте её видно боковым зрением. */
+.timing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-left: 4px solid var(--text-mute);
+  border-radius: var(--r-md);
+  text-align: left;
+  transition: background .2s var(--ease), border-color .2s var(--ease);
+}
+.timing:active { transform: scale(.995); }
+.timing__main { min-width: 0; }
+.timing__value {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -.03em;
+  line-height: 1;
+}
+.timing__label {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.timing__side { flex: none; text-align: right; }
+.timing__finish {
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -.02em;
+  line-height: 1.1;
+}
+.timing__state { margin-top: 3px; font-size: 12px; font-weight: 600; color: var(--text-dim); }
+
+.timing.is-ontime { border-left-color: var(--accent); }
+.timing.is-ontime .timing__state { color: var(--accent-text); }
+.timing.is-ahead {
+  border-left-color: var(--win);
+  background: color-mix(in srgb, var(--win) 10%, var(--surface));
+}
+.timing.is-ahead .timing__value,
+.timing.is-ahead .timing__state { color: var(--win); }
+.timing.is-behind {
+  border-left-color: var(--loss);
+  background: color-mix(in srgb, var(--loss) 12%, var(--surface));
+}
+.timing.is-behind .timing__value,
+.timing.is-behind .timing__state { color: var(--loss); }
+.timing.is-done { border-left-color: var(--accent); }
+
+.timing-facts { display: flex; flex-direction: column; }
+.timing-facts__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 7px 0;
+  font-size: 13.5px;
+  color: var(--text-dim);
+}
+.timing-facts__row + .timing-facts__row { border-top: 1px solid var(--line-soft); }
+.timing-facts__row b { color: var(--text); font-weight: 650; }
+
+.summary--warn { background: color-mix(in srgb, var(--loss) 14%, transparent); }
+
+/* Поле времени: карточка как у степперов, нативный пикер — по тапу по значению. */
+.time-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+}
+.time-field__info { display: flex; flex-direction: column; min-width: 0; }
+.time-field__label { font-size: 14px; font-weight: 600; }
+.time-field__hint { font-size: 12px; color: var(--text-dim); margin-top: 1px; }
+.time-field__input {
+  flex: none;
+  min-width: 96px;
+  padding: 6px var(--sp-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -.02em;
+  text-align: center;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.time-field__input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.time-field__input::-webkit-calendar-picker-indicator { display: none; }
+.time-field__input::-webkit-datetime-edit { padding: 0; }
+.time-field__input::-webkit-datetime-edit-fields-wrapper { padding: 0; }
+
 /* --- Раунды: навигация ----------------------------------------------------- */
 .round-nav {
   display: flex;

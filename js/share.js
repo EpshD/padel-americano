@@ -32,10 +32,33 @@ window.App = window.App || {};
   }
 
   /** Турнир → компактный объект (игроки как индексы). */
+  /** Тайминг в ссылку: время старта плюс смещения фактических концов раундов. */
+  function packTiming(t) {
+    if (!t.timing || !t.timing.start) return null;
+    var c = t.timing;
+    var actual = c.actual || {};
+    var offsets = t.rounds.map(function (rd, i) {
+      return actual[i] == null ? -1 : Math.round((actual[i] - c.start) / 1000);
+    });
+    return [c.start, c.warmupMin, c.changeMin, c.bookingMin, offsets];
+  }
+
+  function unpackTiming(tm) {
+    if (!tm) return null;
+    var actual = {};
+    (tm[4] || []).forEach(function (off, i) {
+      if (off >= 0) actual[i] = tm[0] + off * 1000;
+    });
+    return {
+      start: tm[0], warmupMin: tm[1], changeMin: tm[2], bookingMin: tm[3], actual: actual
+    };
+  }
+
   function pack(t) {
     var idx = {};
     t.players.forEach(function (p, i) { idx[p.id] = i; });
     return {
+      tm: packTiming(t),
       v: 1,
       n: t.name,
       d: t.createdAt,
@@ -82,6 +105,7 @@ window.App = window.App || {};
         courts: o.c[0], points: o.c[1], rounds: o.c[2], seed: o.c[3],
         ranking: o.c[4] === 'wins' ? 'wins' : 'delta'
       },
+      timing: unpackTiming(o.tm),
       players: players,
       rounds: rounds,
       currentRound: 0,

@@ -2,7 +2,7 @@
    Стратегия network-first с коротким таймаутом: пока сеть есть — открывается
    свежая версия (важно после деплоя на GitHub Pages), пропала связь или сеть
    тупит дольше 3 секунд — мгновенно отдаём копию из кэша. */
-var CACHE = 'padel-americano-v2';
+var CACHE = 'padel-americano-v3';
 var TIMEOUT = 3000;
 var ASSETS = [
   './',
@@ -12,6 +12,7 @@ var ASSETS = [
   './js/storage.js',
   './js/schedule.js',
   './js/stats.js',
+  './js/timing.js',
   './js/share.js',
   './js/app.js',
   './manifest.webmanifest',
