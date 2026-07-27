@@ -41,30 +41,6 @@
 Игроки с одинаковыми показателями по обоим критериям делят место. Активный
 критерий выделен в шапке таблицы, чтобы было видно, по чему считают места.
 
-## Деплой на GitHub Pages
-
-**Вариант 1 — отдельный репозиторий (проще всего).**
-
-```bash
-cd americano
-git init && git add . && git commit -m "Padel Americano"
-git branch -M main
-git remote add origin git@github.com:<username>/padel-americano.git
-git push -u origin main
-```
-
-Затем в репозитории: *Settings → Pages → Source: Deploy from a branch →
-Branch: `main` / `(root)`*. Адрес: `https://<username>.github.io/padel-americano/`.
-
-**Вариант 2 — внутри существующего репозитория.** Переименуйте папку в `docs/`
-и включите *Settings → Pages → Branch: `main` / `/docs`*.
-
-Файл `.nojekyll` уже лежит в папке — он отключает обработку Jekyll (иначе
-GitHub может проигнорировать часть файлов). Все пути в коде относительные,
-поэтому приложение одинаково работает и в корне домена, и в подпапке.
-
-После обновления файлов на Pages новая версия подхватывается сразу: service
-worker ходит в сеть первым и использует кэш только как запасной вариант.
 
 ## Локальный запуск
 
