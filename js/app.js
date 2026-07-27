@@ -10,15 +10,20 @@ window.App = window.App || {};
 (function (App) {
   'use strict';
 
-  var U = App.U, Store = App.Store, Schedule = App.Schedule, Stats = App.Stats, Share = App.Share;
+  var U = App.U, Store = App.Store, Schedule = App.Schedule, Stats = App.Stats,
+    Share = App.Share, Timing = App.Timing;
   var esc = U.esc, clamp = U.clamp;
 
   var LIMITS = {
     players: [4, 32],
     courts: [1, 8],
     points: [4, 64],
-    rounds: [1, 40]
+    rounds: [1, 40],
+    warmupMin: [0, 30],
+    changeMin: [0, 15],
+    bookingMin: [60, 300]
   };
+  var STEPS = { bookingMin: 15 };
   var POINT_PRESETS = [16, 21, 24, 32];
 
   var state = {
@@ -73,14 +78,14 @@ window.App = window.App || {};
       (light ? '☾' : '☀') + '</button>';
   }
 
-  function stepper(field, label, hint, value) {
+  function stepper(field, label, hint, value, display) {
     var lim = LIMITS[field];
     return '<div class="stepper">' +
       '<div class="stepper__info"><div class="stepper__label">' + esc(label) + '</div>' +
       (hint ? '<div class="stepper__hint">' + esc(hint) + '</div>' : '') + '</div>' +
       '<button class="stepper__btn" data-act="dec" data-arg="' + field + '" ' +
         (value <= lim[0] ? 'disabled' : '') + ' aria-label="Меньше">−</button>' +
-      '<div class="stepper__value num">' + value + '</div>' +
+      '<div class="stepper__value num">' + esc(display == null ? value : display) + '</div>' +
       '<button class="stepper__btn" data-act="inc" data-arg="' + field + '" ' +
         (value >= lim[1] ? 'disabled' : '') + ' aria-label="Больше">+</button>' +
       '</div>';
@@ -162,8 +167,42 @@ window.App = window.App || {};
       rounds: Schedule.suggestRounds(8, 2),
       roundsTouched: false,
       ranking: 'delta',
-      names: []
+      names: [],
+      // тайминг: по умолчанию ближайший круглый час и стандартная двухчасовая бронь
+      timingOn: true,
+      startTime: nextRoundHour(),
+      warmupMin: Timing.DEFAULTS.warmupMin,
+      changeMin: Timing.DEFAULTS.changeMin,
+      bookingMin: Timing.DEFAULTS.bookingMin
     };
+  }
+
+  /**
+   * Поле времени в виде карточки: нативный input оставляем ради системного
+   * пикера, но прячем его оформление — иначе он выбивается из остальных строк.
+   */
+  function timeField(label, hint, value, bind) {
+    return '<label class="time-field">' +
+      '<span class="time-field__info"><span class="time-field__label">' + esc(label) + '</span>' +
+      (hint ? '<span class="time-field__hint">' + esc(hint) + '</span>' : '') + '</span>' +
+      '<input class="time-field__input num" type="time" value="' + esc(value) + '" ' +
+      'data-bind="' + bind + '" aria-label="' + esc(label) + '">' +
+      '</label>';
+  }
+
+  /** 120 → «2 ч», 150 → «2:30». */
+  function hoursLabel(min) {
+    var h = Math.floor(min / 60), m = min % 60;
+    if (!h) return min + ' м';
+    return m ? h + ':' + String(m).padStart(2, '0') : h + ' ч';
+  }
+
+  /** Ближайший будущий круглый час — разумная заготовка для времени старта. */
+  function nextRoundHour() {
+    var d = new Date();
+    d.setMinutes(0, 0, 0);
+    d.setHours(d.getHours() + 1);
+    return Timing.hhmm(d);
   }
 
   function roundsHint(d, fullRounds) {
@@ -192,6 +231,54 @@ window.App = window.App || {};
     }
     return 'Для полного круга (каждый с каждым в паре) нужно <b>' + fullRounds + '</b> ' +
       U.plural(fullRounds, 'раунд', 'раунда', 'раундов') + '.';
+  }
+
+  /**
+   * Тайминг на экране настроек. Длительность раунда не вводится руками: она
+   * выводится из брони, разминки и числа раундов — так турнир гарантированно
+   * укладывается в оплаченное время.
+   */
+  function timingSetup(d) {
+    var preview = {
+      rounds: new Array(d.rounds),
+      timing: {
+        start: Timing.startEpoch(d.startTime),
+        warmupMin: d.warmupMin, changeMin: d.changeMin, bookingMin: d.bookingMin
+      }
+    };
+    var p = Timing.plan(preview);
+
+    var html = '<div class="field">' +
+      '<div class="field__label">Тайминг</div>' +
+      '<div class="segmented">' +
+      '<button class="seg' + (d.timingOn ? ' is-on' : '') + '" data-act="timing-on" data-arg="1">Вести время</button>' +
+      '<button class="seg' + (d.timingOn ? '' : ' is-on') + '" data-act="timing-on" data-arg="0">Без тайминга</button>' +
+      '</div>';
+
+    if (!d.timingOn) {
+      html += '<div class="field__hint">Раунды без расписания по часам — просто счёт и таблица.</div></div>';
+      return html;
+    }
+
+    html += '</div>';
+    html += timeField('Начало турнира', 'со старта идёт разминка', d.startTime, 'startTime');
+
+    html += '<div class="stack stack--tight">' +
+      stepper('warmupMin', 'Разминка', 'перед первым раундом', d.warmupMin, d.warmupMin + ' мин') +
+      stepper('changeMin', 'Смена кортов', 'пауза между раундами', d.changeMin, d.changeMin + ' мин') +
+      stepper('bookingMin', 'Корты забронированы', 'всё окно турнира, шаг 15 мин', d.bookingMin, hoursLabel(d.bookingMin)) +
+      '</div>';
+
+    html += '<div class="summary summary--timing' + (p.fits ? '' : ' summary--warn') + '"><span class="summary__icon">' +
+      (p.fits ? '⏱' : '⚠️') + '</span><span>' +
+      (p.fits
+        ? 'Раунд — <b>' + Timing.mmss(p.roundSec) + '</b> (' + d.rounds + ' × ' + Timing.mmss(p.roundSec) +
+          ' + разминка ' + d.warmupMin + ' мин + ' + Math.max(0, d.rounds - 1) + ' × ' + d.changeMin +
+          ' мин смены). Финиш в <b>' + Timing.hhmm(Timing.finishAt(p)) + '</b>.'
+        : 'В бронь не помещается: на раунд остаётся меньше минуты. Добавьте времени, уменьшите разминку, смену или число раундов.') +
+      '</span></div>';
+
+    return html;
   }
 
   /** Переключатель системы определения победителя. */
@@ -238,6 +325,8 @@ window.App = window.App || {};
       rankingPicker(d.ranking, 'draft-ranking') +
       '<div class="field__hint">Место — ' + esc(Stats.RANKING[d.ranking].hint) + '.</div>' +
       '</div>';
+
+    html += timingSetup(d);
 
     html += '<div class="summary"><span class="summary__icon">ℹ️</span><span>' +
       'В каждом раунде играют <b>' + playing + '</b> ' + U.plural(playing, 'игрок', 'игрока', 'игроков') +
@@ -314,12 +403,14 @@ window.App = window.App || {};
 
     var html = '<main class="content content--cta">';
 
+    html += timingStrip(t);
+
     // Навигация по раундам
     html += '<div class="round-nav">' +
       '<button class="icon-btn" data-act="round-prev" ' + (state.roundIndex === 0 ? 'disabled' : '') + ' aria-label="Предыдущий раунд">‹</button>' +
       '<div class="round-nav__mid">' +
       '<div class="round-nav__title">Раунд ' + (state.roundIndex + 1) + ' из ' + t.rounds.length + '</div>' +
-      '<div class="round-nav__sub">' + (rs.complete ? 'сыгран' : 'счёт: ' + rs.done + ' из ' + rs.total) + '</div>' +
+      '<div class="round-nav__sub">' + roundNavSub(t, rs) + '</div>' +
       '</div>' +
       '<button class="icon-btn" data-act="round-next" ' + (isLast ? 'disabled' : '') + ' aria-label="Следующий раунд">›</button>' +
       '</div>';
@@ -355,6 +446,92 @@ window.App = window.App || {};
       html += '</div>';
     }
     return html;
+  }
+
+  /** Под номером раунда — его плановое окно, если тайминг включён. */
+  function roundNavSub(t, rs) {
+    var base = rs.complete ? 'сыгран' : 'счёт: ' + rs.done + ' из ' + rs.total;
+    if (!Timing.enabled(t)) return base;
+
+    var p = Timing.plan(t);
+    if (!p.windows[state.roundIndex]) return base;
+
+    var window = Timing.hhmm(Timing.roundStart(p, state.roundIndex)) + '–' +
+      Timing.hhmm(Timing.roundEnd(p, state.roundIndex));
+    var delta = Timing.actualDelta(t, state.roundIndex);
+    var fact = delta == null ? '' : ' · ' + Timing.deltaLabel(delta);
+    return base + ' · ' + window + fact;
+  }
+
+  /**
+   * Живая полоса тайминга: часы, текущая фаза по плану и отклонение.
+   * Обновляется отдельным тиком раз в секунду, без перерисовки всего экрана.
+   */
+  function timingStrip(t) {
+    if (!Timing.enabled(t)) return '';
+    var now = new Date();
+    return '<button class="' + timingStripClass(t, now) + '" id="timing-strip" data-act="timing" aria-label="Тайминг турнира">' +
+      timingStripInner(t, now) + '</button>';
+  }
+
+  /**
+   * Верхняя строка: слева — сколько осталось на текущий раунд (или насколько
+   * он просрочен), справа — во сколько турнир закончится по этому темпу.
+   * Часы намеренно не показываем: они есть в статус-баре телефона, а место
+   * нужнее под то, что решает — успеваем или нет.
+   */
+  function timingStripInner(t, now) {
+    var p = Timing.plan(t);
+    var s = Timing.roundStatus(t, state.roundIndex, now);
+    var finished = t.status === 'finished';
+
+    if (finished) {
+      var sum = Timing.summary(t);
+      return '<div class="timing__main"><div class="timing__value num">' +
+        (sum && sum.finish ? Timing.hhmm(sum.finish) : '—') + '</div>' +
+        '<div class="timing__label">финиш по факту</div></div>' +
+        '<div class="timing__side"><div class="timing__finish num">' +
+        Timing.hhmm(Timing.finishAt(p)) + '</div>' +
+        '<div class="timing__state">по плану</div></div>';
+    }
+    if (!s) return '<div class="timing__main"><div class="timing__label">тайминг не рассчитан</div></div>';
+
+    var big, label;
+    if (s.state === 'behind') {
+      big = '+' + Timing.mmss(s.over);
+      label = 'раунд ' + (state.roundIndex + 1) + ' идёт дольше плана';
+    } else if (s.state === 'ahead') {
+      big = Timing.mmss(s.toStart);
+      label = 'раунд ' + (state.roundIndex + 1) + ' начат раньше плана';
+    } else {
+      big = Timing.mmss(s.left);
+      label = 'осталось на раунд ' + (state.roundIndex + 1);
+    }
+
+    return '<div class="timing__main">' +
+      '<div class="timing__value num">' + big + '</div>' +
+      '<div class="timing__label">' + esc(label) + '</div>' +
+      '</div>' +
+      '<div class="timing__side">' +
+      '<div class="timing__finish num">~' + Timing.hhmm(Timing.projectedFinish(t, state.roundIndex, now)) + '</div>' +
+      '<div class="timing__state">' + esc(Timing.stateLabel(s)) + '</div>' +
+      '</div>';
+  }
+
+  /** Состояние тайминга влияет на цвет всей полосы, а не только текста. */
+  function timingStripClass(t, now) {
+    if (t.status === 'finished') return 'timing is-done';
+    var s = Timing.roundStatus(t, state.roundIndex, now);
+    return 'timing is-' + (s ? s.state : 'ontime');
+  }
+
+  /** Тик: обновляем только полосу, чтобы не трогать остальной экран. */
+  function tickClock() {
+    var el = document.getElementById('timing-strip');
+    if (!el || !state.t || !Timing.enabled(state.t)) return;
+    var now = new Date();
+    el.className = timingStripClass(state.t, now);
+    el.innerHTML = timingStripInner(state.t, now);
   }
 
   function matchCard(m, index) {
@@ -498,6 +675,8 @@ window.App = window.App || {};
       stat(String(t.rounds.length), U.plural(t.rounds.length, 'раунд', 'раунда', 'раундов')) +
       '</div>';
 
+    html += timingResults(t);
+
     html += '<h2 class="section-title"><span>Итоговая таблица</span>' +
       '<span>' + esc(Stats.RANKING[st.ranking].short) + '</span></h2>';
     html += standingsTable(st);
@@ -511,16 +690,36 @@ window.App = window.App || {};
 
     if (!state.readonly) {
       html += finished
-        ? '<div class="btn-row">' +
-          '<button class="btn btn--ghost" data-act="resume">Продолжить турнир</button>' +
-          '<button class="btn btn--ghost" data-act="new">Новый турнир</button>' +
-          '</div>'
+        ? '<button class="btn btn--ghost btn--block" data-act="new">Новый турнир</button>'
         : '<button class="btn btn--ghost btn--block" data-act="finish">Завершить турнир</button>';
     }
     html += '</div>';
 
     html += '</main>';
     return html;
+  }
+
+  /** Как турнир прошёл по времени: план против факта. */
+  function timingResults(t) {
+    var s = Timing.summary(t);
+    if (!s) return '';
+
+    var rows = [
+      ['Старт', Timing.hhmm(s.start)],
+      ['Финиш по плану', Timing.hhmm(s.planFinish)]
+    ];
+    if (s.finish) {
+      rows.push(['Финиш по факту', Timing.hhmm(s.finish)]);
+      rows.push(['Отклонение', Timing.deltaLabel(s.delta)]);
+    }
+    rows.push(['Длительность раунда', Timing.mmss(s.roundSec)]);
+
+    return '<div class="card card--flat"><div class="timing-facts">' +
+      rows.map(function (r) {
+        return '<div class="timing-facts__row"><span>' + esc(r[0]) + '</span>' +
+          '<b class="num">' + esc(r[1]) + '</b></div>';
+      }).join('') +
+      '</div></div>';
   }
 
   /** Строка показателей игрока: победы-ничьи-поражения, очки и дельта. */
@@ -647,6 +846,9 @@ window.App = window.App || {};
       menuItem('export', '💾', 'Экспорт в файл JSON') +
       menuItem('rename', '✏️', 'Переименовать') +
       menuItem('ranking', '🎯', 'Система: ' + Stats.RANKING[Stats.ranking(t)].short) +
+      menuItem('timing', '⏱', Timing.enabled(t)
+        ? 'Тайминг: старт ' + Timing.hhmm(new Date(t.timing.start))
+        : 'Тайминг: выключен') +
       menuItem('add-round', '➕', 'Добавить раунд') +
       menuItem('regen', '🔀', 'Перегенерировать расписание', !untouched) +
       (t.status === 'finished'
@@ -688,6 +890,50 @@ window.App = window.App || {};
       '<button class="btn btn--ghost btn--block" data-act="sheet-close">Отмена</button>' +
       '</div>'
     );
+  }
+
+  /** Правка тайминга уже идущего турнира. */
+  function openTimingSheet() {
+    var t = state.t;
+    var on = Timing.enabled(t);
+    var c = Timing.config(t);
+    var p = Timing.plan(t);
+
+    openSheet(
+      sheetHead('Тайминг турнира', on
+        ? 'Раунд ' + Timing.mmss(p.roundSec) + ' · финиш по плану ' + Timing.hhmm(Timing.finishAt(p))
+        : 'Сейчас время не отслеживается') +
+      '<div class="sheet__body">' +
+      (on
+        ? timeField('Начало турнира', 'со старта идёт разминка', Timing.timeString(c.start), 'timing-start') +
+          timingSheetStepper('warmupMin', 'Разминка', c.warmupMin + ' мин', c.warmupMin) +
+          timingSheetStepper('changeMin', 'Смена кортов', c.changeMin + ' мин', c.changeMin) +
+          timingSheetStepper('bookingMin', 'Корты забронированы', hoursLabel(c.bookingMin), c.bookingMin) +
+          '<div class="score-hint">' +
+          (p.fits ? 'Раунд — ' + Timing.mmss(p.roundSec) + ', смена ' + c.changeMin + ' мин.'
+            : 'Турнир не помещается в бронь: на раунд остаётся меньше минуты.') +
+          '</div>'
+        : '<div class="score-hint">Включите, чтобы видеть часы, отклонение от графика и прогноз финиша.</div>') +
+      '</div>' +
+      '<div class="sheet__actions">' +
+      (on
+        ? '<button class="btn btn--ghost btn--block" data-act="timing-off">Выключить тайминг</button>'
+        : '<button class="btn btn--primary btn--lg btn--block" data-act="timing-enable">Включить тайминг</button>') +
+      '<button class="btn btn--ghost btn--block" data-act="sheet-close">Закрыть</button>' +
+      '</div>'
+    );
+  }
+
+  function timingSheetStepper(field, label, display, value) {
+    var lim = LIMITS[field];
+    return '<div class="stepper">' +
+      '<div class="stepper__info"><div class="stepper__label">' + esc(label) + '</div></div>' +
+      '<button class="stepper__btn" data-act="timing-dec" data-arg="' + field + '" ' +
+        (value <= lim[0] ? 'disabled' : '') + ' aria-label="Меньше">−</button>' +
+      '<div class="stepper__value num">' + esc(display) + '</div>' +
+      '<button class="stepper__btn" data-act="timing-inc" data-arg="' + field + '" ' +
+        (value >= lim[1] ? 'disabled' : '') + ' aria-label="Больше">+</button>' +
+      '</div>';
   }
 
   function openRankingSheet() {
@@ -738,6 +984,13 @@ window.App = window.App || {};
       updatedAt: Date.now(),
       status: 'running',
       config: { courts: d.courts, points: d.points, rounds: d.rounds, seed: seed, ranking: d.ranking },
+      timing: d.timingOn ? {
+        start: Timing.startEpoch(d.startTime),
+        warmupMin: d.warmupMin,
+        changeMin: d.changeMin,
+        bookingMin: d.bookingMin,
+        actual: {}
+      } : null,
       players: players,
       rounds: Schedule.generate(players.map(function (p) { return p.id; }), d.courts, d.rounds, seed),
       currentRound: 0
@@ -766,10 +1019,27 @@ window.App = window.App || {};
   }
 
   function goRound(i) {
-    state.roundIndex = clamp(i, 0, state.t.rounds.length - 1);
+    var target = clamp(i, 0, state.t.rounds.length - 1);
+    // Шаг ровно на следующий раунд и есть момент, когда предыдущий доигран.
+    if (target === state.roundIndex + 1) logRoundFinished(state.roundIndex);
+    state.roundIndex = target;
     persist();
     render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  /**
+   * Записать фактическое окончание раунда в лог.
+   * Только если счёт всех матчей раунда выставлен: «Дальше без счёта» — это
+   * не доигранный раунд, и портить им статистику времени незачем.
+   */
+  function logRoundFinished(index) {
+    if (state.readonly || !Timing.enabled(state.t)) return false;
+    var rd = state.t.rounds[index];
+    if (!rd || !Stats.roundState(rd).complete) return false;
+    var now = new Date();
+    if (now.getTime() < state.t.timing.start) return false;   // турнир ещё не начался
+    return Timing.markRoundDone(state.t, index, now);
   }
 
   function shareResults() {
@@ -833,6 +1103,11 @@ window.App = window.App || {};
       U.haptic(6);
       render();
     },
+    'timing-on': function (arg) {
+      state.draft.timingOn = arg === '1';
+      U.haptic(6);
+      render();
+    },
     'to-players': function () { state.screen = 'players'; render(); },
     setup: function () { state.screen = 'setup'; render(); },
     paste: function () { openPasteSheet(); },
@@ -887,6 +1162,34 @@ window.App = window.App || {};
     export: function () { closeSheet(); Share.download(state.t); },
     rename: function () { openRenameSheet(); },
     ranking: function () { openRankingSheet(); },
+    timing: function () { openTimingSheet(); },
+    'timing-inc': function (arg) { changeTiming(arg, +1); },
+    'timing-dec': function (arg) { changeTiming(arg, -1); },
+    'timing-enable': function () {
+      state.t.timing = {
+        start: Timing.startEpoch(nextRoundHour()),
+        warmupMin: Timing.DEFAULTS.warmupMin,
+        changeMin: Timing.DEFAULTS.changeMin,
+        bookingMin: Timing.DEFAULTS.bookingMin,
+        actual: {}
+      };
+      persist();
+      openTimingSheet();
+      render();
+    },
+    'timing-off': function () {
+      confirmSheet({
+        title: 'Выключить тайминг?',
+        text: 'Часы, план раундов и отметки времени будут удалены. Счёт и таблица не изменятся.',
+        ok: 'Выключить',
+        danger: true,
+        onOk: function () {
+          state.t.timing = null;
+          persist();
+          render();
+        }
+      });
+    },
     'set-ranking': function (arg) {
       state.t.config.ranking = arg === 'wins' ? 'wins' : 'delta';
       persist();
@@ -930,6 +1233,7 @@ window.App = window.App || {};
     },
     finish: function () {
       closeSheet();
+      logRoundFinished(state.roundIndex);   // последний раунд, если он доигран
       state.t.status = 'finished';
       state.tab = 'results';
       persist();
@@ -1015,10 +1319,23 @@ window.App = window.App || {};
     }
   };
 
+  /** Правка тайминга у идущего турнира — прямо в открытом окне настроек. */
+  function changeTiming(field, dir) {
+    var lim = LIMITS[field];
+    var step = STEPS[field] || 1;
+    var c = state.t.timing;
+    c[field] = clamp((c[field] == null ? Timing.DEFAULTS[field] : c[field]) + dir * step, lim[0], lim[1]);
+    persist();
+    U.haptic(6);
+    openTimingSheet();
+    render();
+  }
+
   function changeSetting(field, dir) {
     var d = state.draft;
     var lim = LIMITS[field];
-    d[field] = clamp(d[field] + dir, lim[0], lim[1]);
+    var step = STEPS[field] || 1;
+    d[field] = clamp(d[field] + dir * step, lim[0], lim[1]);
 
     if (field === 'rounds') d.roundsTouched = true;
     if (field === 'players') {
@@ -1086,9 +1403,34 @@ window.App = window.App || {};
   function onInput(e) {
     var el = e.target;
     var bind = el.getAttribute && el.getAttribute('data-bind');
-    if (!bind || !state.draft) return;
+    if (!bind) return;
+
+    // Время старта уже идущего турнира: пересчитываем план сразу.
+    if (bind === 'timing-start') {
+      if (!state.t || !state.t.timing || !el.value) return;
+      state.t.timing.start = Timing.startEpoch(el.value, state.t.timing.start);
+      persist();
+      render();
+      return;
+    }
+
+    if (!state.draft) return;
     if (bind === 'name') state.draft.name = el.value;
     if (bind === 'player') state.draft.names[parseInt(el.getAttribute('data-arg'), 10)] = el.value;
+    if (bind === 'startTime' && el.value) {
+      state.draft.startTime = el.value;
+      renderTimingSummaryOnly();
+    }
+  }
+
+  /** Обновить только сводку тайминга в настройках — чтобы поле времени не теряло фокус. */
+  function renderTimingSummaryOnly() {
+    var box = document.querySelector('.summary--timing');
+    if (!box) return;
+    var fresh = document.createElement('div');
+    fresh.innerHTML = timingSetup(state.draft);
+    var updated = fresh.querySelector('.summary--timing');
+    if (updated) box.outerHTML = updated.outerHTML;
   }
 
   function onKeydown(e) {
@@ -1111,6 +1453,7 @@ window.App = window.App || {};
     document.addEventListener('input', onInput);
     document.addEventListener('change', onFile);
     document.addEventListener('keydown', onKeydown);
+    setInterval(tickClock, 1000);
 
     var shared = Share.readFromHash();
     if (shared) {
