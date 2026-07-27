@@ -155,12 +155,15 @@ window.App = window.App || {};
     return new Date(finishAt(p).getTime() + (s ? s.shift : 0) * 1000);
   }
 
-  /** Короткая подпись состояния для верхней строки. */
+  /**
+   * Состояние одним словом — без величины: она уже стоит крупно слева,
+   * повторять её второй раз в той же строке незачем.
+   */
   function stateLabel(s) {
     if (!s) return '';
-    if (s.state === 'behind') return 'отстаём на ' + mmss(s.over);
-    if (s.state === 'ahead') return 'опережаем на ' + mmss(s.toStart);
-    return 'идём по графику';
+    if (s.state === 'behind') return 'отстаём';
+    if (s.state === 'ahead') return 'опережаем';
+    return 'по графику';
   }
 
   /** Отметить фактический конец раунда (идемпотентно: повторный вызов не перезаписывает). */
