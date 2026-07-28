@@ -35,7 +35,8 @@ window.App = window.App || {};
     draft: null,        // черновик настроек нового турнира
     readonly: false,    // турнир открыт по ссылке
     live: null,         // зритель: { id, mode, updatedAt, error }
-    liveUnsub: null     // отписка от потока обновлений
+    liveUnsub: null,    // отписка от потока обновлений
+    club: null          // список турниров клуба: { loading, items, error }
   };
 
   var root, modalRoot, lastScreenKey = '';
@@ -53,8 +54,11 @@ window.App = window.App || {};
     if (state.readonly || !state.t) return;
     state.t.currentRound = state.roundIndex;
     Store.save(state.t);
-    // Трансляция включена — досылаем изменения зрителям.
-    if (state.t.live && Live.configured()) Live.pushSoon(state.t, onLivePushed);
+    // Турнир живёт и в облаке: досылаем изменения зрителям и в список клуба.
+    if (Live.configured() && !state.t.private) {
+      Live.ensureId(state.t);
+      Live.pushSoon(state.t, onLivePushed);
+    }
   }
 
   function onLivePushed(err, res) {
@@ -144,14 +148,93 @@ window.App = window.App || {};
       '<input type="file" accept="application/json,.json" data-file="import" hidden></label>';
     html += '</section>';
 
+    html += viewClubSection();
+
     if (!Store.isPersistent()) {
       html += '<div class="summary"><span class="summary__icon">⚠️</span>' +
         '<span>Браузер запретил сохранение (приватный режим). Данные будут потеряны при перезагрузке — сохраните итоги ссылкой или файлом.</span></div>';
     }
 
-    html += '<p class="muted" style="font-size:12px;text-align:center">Данные хранятся только на этом устройстве.</p>';
+    html += '<p class="muted" style="font-size:12px;text-align:center">' +
+      (Live.configured()
+        ? (Live.clubCode()
+          ? 'Турниры хранятся на устройстве и в облаке клуба. Отключить выгрузку конкретного турнира можно в его меню.'
+          : 'Турниры хранятся на устройстве и в облаке — чтобы делиться ссылкой. Отключить выгрузку можно в меню турнира.')
+        : 'Данные хранятся только на этом устройстве.') +
+      '</p>';
     html += '</main>';
     return html;
+  }
+
+  /**
+   * Турниры клуба — то, что сыграли на других устройствах.
+   * Открываются только на просмотр: редактировать чужое нельзя.
+   */
+  function viewClubSection() {
+    if (!Live.configured()) return '';
+
+    var code = Live.clubCode();
+    var html = '<section class="stack">' +
+      '<h2 class="section-title"><span>Турниры других</span>' +
+      (code ? '<button class="chip chip--player chip--code" data-act="club">клуб: ' + esc(code) + '</button>' : '') +
+      '</h2>';
+
+    if (!code) {
+      html += '<div class="empty"><span class="empty__icon">👥</span>' +
+        'Введите код клуба — и увидите турниры, которые ваши друзья играют на своих устройствах.<br>' +
+        'Ваши турниры тоже станут видны им.</div>' +
+        '<button class="btn btn--ghost btn--block btn--sm" data-act="club">Ввести код клуба</button>';
+      return html + '</section>';
+    }
+
+    var club = state.club || {};
+    if (club.loading) {
+      html += '<div class="empty">Загружаем турниры клуба…</div>';
+    } else if (club.error) {
+      html += '<div class="empty"><span class="empty__icon">⚠️</span>' + esc(club.error) + '</div>' +
+        '<button class="btn btn--ghost btn--block btn--sm" data-act="club-reload">Обновить</button>';
+    } else if (!club.items || !club.items.length) {
+      html += '<div class="empty">В клубе пока нет чужих турниров.<br>Как только кто-то сыграет — появятся здесь.</div>' +
+        '<button class="btn btn--ghost btn--block btn--sm" data-act="club-reload">Обновить</button>';
+    } else {
+      html += '<div class="list">' + club.items.map(clubRow).join('') + '</div>' +
+        '<button class="btn btn--ghost btn--block btn--sm" data-act="club-reload">Обновить</button>';
+    }
+    return html + '</section>';
+  }
+
+  function clubRow(item) {
+    var badge = item.status === 'finished'
+      ? '<span class="badge badge--done">Итог</span>'
+      : '<span class="badge badge--live">Идёт</span>';
+    return '<div class="list-row" data-act="club-open" data-arg="' + esc(item.id) + '">' +
+      '<div class="list-row__main">' +
+      '<div class="list-row__title">' + esc(item.name) + '</div>' +
+      '<div class="list-row__sub">' + U.fmtDate(item.createdAt || item.updatedAt) + ' · ' +
+      (item.players || '?') + ' ' + U.plural(item.players || 0, 'игрок', 'игрока', 'игроков') + ' · ' +
+      (item.rounds || '?') + ' ' + U.plural(item.rounds || 0, 'раунд', 'раунда', 'раундов') +
+      '</div></div>' + badge +
+      '<span class="list-row__chevron">›</span>' +
+      '</div>';
+  }
+
+  /** Подтянуть список клуба; свои турниры отсеиваем — они уже выше. */
+  function loadClubList() {
+    if (!Live.configured() || !Live.clubCode()) { state.club = null; return; }
+    state.club = { loading: true };
+    render();
+
+    Live.clubList(30).then(function (items) {
+      var mine = Live.myUid();
+      state.club = {
+        loading: false,
+        items: items.filter(function (e) { return !mine || e.uid !== mine; })
+      };
+      render();
+    }).catch(function () {
+      state.club = { loading: false, error: 'Не удалось загрузить список клуба — проверьте связь.' };
+      render();
+    });
   }
 
   function homeRow(t) {
@@ -868,7 +951,7 @@ window.App = window.App || {};
         ? 'Тайминг: старт ' + Timing.hhmm(new Date(t.timing.start))
         : 'Тайминг: выключен') +
       (Live.configured()
-        ? menuItem('live', '📡', t.live ? 'Трансляция: идёт' : 'Трансляция: выключена')
+        ? menuItem('live', '☁️', t.private ? 'В облаке: не выкладывается' : 'В облаке: ссылка и клуб')
         : '') +
       menuItem('add-round', '➕', 'Добавить раунд') +
       menuItem('regen', '🔀', 'Перегенерировать расписание', !untouched) +
@@ -975,27 +1058,52 @@ window.App = window.App || {};
     );
   }
 
-  /** Управление трансляцией: ссылка для зрителей и остановка. */
+  /** Облако: ссылка для зрителей и запрет выкладывать этот турнир. */
   function openLiveSheet() {
     var t = state.t;
-    var on = !!(t.live && t.live.id);
+    var published = !t.private && !!(t.live && t.live.id);
     openSheet(
-      sheetHead('Трансляция результатов', on
-        ? 'Зрители видят таблицу и раунды вживую, менять ничего не могут'
-        : 'Включите, чтобы поделиться ссылкой на живые результаты') +
+      sheetHead('Турнир в облаке', t.private
+        ? 'Этот турнир остаётся только на устройстве'
+        : 'Зрители видят таблицу и раунды вживую, менять ничего не могут') +
       '<div class="sheet__body">' +
-      (on
-        ? '<div class="live-link num">' + esc(Live.viewUrl(t.live.id)) + '</div>' +
-          '<div class="score-hint">Обновления уходят автоматически после каждого введённого счёта' +
-          (t.live.syncedAt ? ' · последняя отправка в ' + Timing.hhmmss(new Date(t.live.syncedAt)) : '') + '.</div>'
-        : '<div class="score-hint">Данные турнира отправятся в облако, а ссылка скопируется в буфер. ' +
-          'Ссылку можно открыть с любого устройства — правки доступны только вам.</div>') +
+      (published
+        ? '<div class="live-link live-link--select num">' + esc(Live.viewUrl(t.live.id)) + '</div>' +
+          '<div class="score-hint">Обновления уходят сами после каждого введённого счёта' +
+          (t.live.syncedAt ? ' · последняя отправка в ' + Timing.hhmmss(new Date(t.live.syncedAt)) : '') + '.' +
+          (Live.clubCode() ? ' Турнир виден в списке клуба «' + esc(Live.clubCode()) + '».' : '') +
+          '</div>'
+        : '<div class="score-hint">Турнир никуда не отправляется: ни ссылки для зрителей, ни списка клуба. ' +
+          'Включите, если хотите показать результаты.</div>') +
       '</div>' +
       '<div class="sheet__actions">' +
-      '<button class="btn btn--primary btn--lg btn--block" data-act="live-share">' +
-      (on ? '🔗 Скопировать ссылку' : '📡 Начать трансляцию') + '</button>' +
-      (on ? '<button class="btn btn--ghost btn--block" data-act="live-stop">Остановить трансляцию</button>' : '') +
+      (published ? '<button class="btn btn--primary btn--lg btn--block" data-act="live-share">🔗 Скопировать ссылку</button>' : '') +
+      '<button class="btn btn--ghost btn--block" data-act="live-private">' +
+      (t.private ? 'Выкладывать в облако' : 'Не выкладывать этот турнир') + '</button>' +
       '<button class="btn btn--ghost btn--block" data-act="sheet-close">Закрыть</button>' +
+      '</div>'
+    );
+  }
+
+  /** Настройка клуба: общий код, по которому видно турниры друг друга. */
+  function openClubSheet() {
+    var code = Live.clubCode();
+    openSheet(
+      sheetHead('Клуб', 'Общий код для тех, кто играет вместе') +
+      '<div class="sheet__body">' +
+      '<input class="input" id="club-input" type="text" maxlength="40" autocapitalize="none" ' +
+      'autocomplete="off" spellcheck="false" placeholder="например, friday-padel" value="' + esc(code) + '">' +
+      '<div class="score-hint">Все, у кого введён этот код, видят турниры друг друга и могут их смотреть — ' +
+      'но не редактировать. Код нигде не публикуется, поэтому придумайте неочевидный: ' +
+      'кто его знает, тот видит игры клуба.</div>' +
+      '</div>' +
+      '<div class="sheet__actions">' +
+      '<button class="btn btn--primary btn--lg btn--block" data-act="club-save">Сохранить</button>' +
+      '<div class="btn-row">' +
+      '<button class="btn btn--ghost" data-act="club-generate">Придумать код</button>' +
+      (code ? '<button class="btn btn--ghost" data-act="club-leave">Выйти из клуба</button>' : '') +
+      '</div>' +
+      '<button class="btn btn--ghost btn--block" data-act="sheet-close">Отмена</button>' +
       '</div>'
     );
   }
@@ -1067,6 +1175,9 @@ window.App = window.App || {};
     state.screen = 'tournament';
     state.draft = null;
     render();
+    // Турнир сразу уезжает в облако: ссылка работает с первого раунда,
+    // а в клубе он появляется, не дожидаясь «Поделиться».
+    if (Live.configured()) { Live.ensureId(t); publishInBackground(); }
   }
 
   function openTournament(id) {
@@ -1115,13 +1226,15 @@ window.App = window.App || {};
    * а данные отправляем следом.
    */
   function shareableLink() {
-    if (!state.readonly && Live.configured()) return Live.viewUrl(Live.ensureId(state.t));
+    if (!state.readonly && Live.configured() && !state.t.private) {
+      return Live.viewUrl(Live.ensureId(state.t));
+    }
     return Share.link(state.t);   // null, если турнир не помещается в адрес
   }
 
   /** Отправка состояния вдогонку за уже отданной ссылкой. */
   function publishInBackground() {
-    if (state.readonly || !Live.configured() || !state.t.live) return;
+    if (state.readonly || !Live.configured() || state.t.private || !state.t.live) return;
     Live.publish(state.t).then(function (res) {
       Store.save(state.t);
       if (res.renewed) U.toast('Трансляция перезапущена — перешлите новую ссылку', 'err');
@@ -1263,6 +1376,7 @@ window.App = window.App || {};
       state.screen = 'home';
       state.focus = null;
       render();
+      loadClubList();
     },
     theme: function () {
       applyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
@@ -1366,21 +1480,64 @@ window.App = window.App || {};
         function () { U.toast('Браузер не разрешает копирование — выделите ссылку вручную', 'err'); }
       );
     },
-    'live-stop': function () {
+    'live-private': function () {
       closeSheet();
-      confirmSheet({
-        title: 'Остановить трансляцию?',
-        text: 'Ссылка перестанет обновляться, зрители останутся на последнем состоянии. Счёт и таблица не изменятся.',
-        ok: 'Остановить',
-        danger: true,
-        onOk: function () {
-          Live.stop(state.t);
-          persist();
-          render();
-          U.toast('Трансляция остановлена');
-        }
-      });
+      var t = state.t;
+      if (!t.private) {
+        confirmSheet({
+          title: 'Не выкладывать этот турнир?',
+          text: 'Турнир и его карточку удалим из облака: ссылка перестанет открываться, из списка клуба он пропадёт. Счёт и таблица на устройстве останутся.',
+          ok: 'Не выкладывать',
+          danger: true,
+          onOk: function () {
+            Live.remove(t).catch(function () { /* уже могло не быть в облаке */ });
+            Live.stop(t);
+            t.private = true;
+            persist();
+            render();
+            U.toast('Турнир остался только на устройстве');
+          }
+        });
+        return;
+      }
+      t.private = false;
+      persist();               // publish уедет фоном, id создастся заново
+      publishInBackground();
+      render();
+      U.toast('Турнир снова выкладывается', 'ok');
     },
+
+    /* Клуб */
+    club: function () { openClubSheet(); },
+    'club-generate': function () {
+      var input = document.getElementById('club-input');
+      if (input) input.value = Live.suggestClubCode();
+    },
+    'club-save': function () {
+      var input = document.getElementById('club-input');
+      var code = (input.value || '').trim();
+      Live.setClubCode(code);
+      closeSheet();
+      loadClubList();
+      if (code) {
+        // свои турниры сразу появятся у остальных участников клуба
+        Store.list().forEach(function (t) {
+          if (!t.private && t.live && t.live.id) Live.publish(t).catch(function () {});
+        });
+        U.toast('Клуб «' + code + '» подключён', 'ok');
+      } else {
+        render();
+      }
+    },
+    'club-leave': function () {
+      Live.setClubCode('');
+      state.club = null;
+      closeSheet();
+      render();
+      U.toast('Вы вышли из клуба');
+    },
+    'club-reload': function () { loadClubList(); },
+    'club-open': function (arg) { startViewing(arg); },
     'timing-inc': function (arg) { changeTiming(arg, +1); },
     'timing-dec': function (arg) { changeTiming(arg, -1); },
     'timing-enable': function () {
@@ -1730,6 +1887,7 @@ window.App = window.App || {};
     }
 
     render();
+    if (state.screen === 'home') loadClubList();
 
     if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
       window.addEventListener('load', function () {

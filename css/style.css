@@ -228,7 +228,7 @@ a { color: var(--accent-text); }
 
 .section-title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
   font-size: 13px;
@@ -428,6 +428,17 @@ textarea.input { padding: var(--sp-3) var(--sp-4); min-height: 180px; line-heigh
 }
 .chip--on { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
 .chip--player { background: var(--surface-2); border-color: transparent; color: var(--text-dim); }
+/* Код клуба бывает длинным — не даём ему растолкать заголовок раздела. */
+.chip--code {
+  max-width: 55%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+  line-height: 32px;
+  text-transform: none;
+  letter-spacing: 0;
+}
 .chip--player.is-focus { box-shadow: 0 0 0 2px var(--accent); color: var(--text); }
 
 .summary {
