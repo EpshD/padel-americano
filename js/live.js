@@ -20,6 +20,7 @@ window.App = window.App || {};
 
   var U = App.U;
   var AUTH_KEY = 'padel_americano_live_auth';
+  var CLUB_KEY = 'padel_americano_club';
   var SIGN_UP = 'https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=';
   var REFRESH = 'https://securetoken.googleapis.com/v1/token?key=';
   var PUSH_DELAY = 1500;   // не дёргаем базу на каждый тап — досылаем пачкой
@@ -40,10 +41,104 @@ window.App = window.App || {};
       (token ? '?auth=' + encodeURIComponent(token) : '');
   }
 
+  /* --- Клуб: общий список турниров для своих ------------------------------- */
+
+  /**
+   * Клуб — это ветка базы, путь к которой знают только свои.
+   *
+   * Список турниров лежит в /clubs/<хеш кода>, и не зная кода, его не найти:
+   * перечислить сами клубы правила не позволяют. Поэтому код играет роль пароля
+   * и в репозитории его нет — он живёт только на устройствах участников.
+   * Путь считаем как SHA-256 от кода: в запросах не светится читаемое слово,
+   * а регистр и лишние пробелы перестают иметь значение.
+   */
+  function clubCode() {
+    try { return localStorage.getItem(CLUB_KEY) || ''; } catch (e) { return ''; }
+  }
+
+  function setClubCode(code) {
+    clubHashCache = null;
+    try {
+      if (code) localStorage.setItem(CLUB_KEY, code.trim());
+      else localStorage.removeItem(CLUB_KEY);
+    } catch (e) { /* приватный режим */ }
+  }
+
+  var clubHashCache = null;
+
+  function clubHash() {
+    var code = clubCode().trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!code) return Promise.resolve(null);
+    if (clubHashCache && clubHashCache.code === code) return Promise.resolve(clubHashCache.hash);
+
+    var bytes = new TextEncoder().encode('padel-americano-club:' + code);
+    return crypto.subtle.digest('SHA-256', bytes).then(function (buf) {
+      var hex = Array.prototype.map.call(new Uint8Array(buf), function (b) {
+        return ('0' + b.toString(16)).slice(-2);
+      }).join('').slice(0, 32);
+      clubHashCache = { code: code, hash: hex };
+      return hex;
+    });
+  }
+
+  /** Случайный код для тех, кто заводит клуб первым. */
+  function suggestClubCode() {
+    var alphabet = 'abcdefghijkmnopqrstuvwxyz23456789';
+    var bytes = new Uint8Array(10);
+    crypto.getRandomValues(bytes);
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) {
+      out += alphabet[bytes[i] % alphabet.length];
+      if (i === 3 || i === 6) out += '-';
+    }
+    return out;
+  }
+
+  function clubUrl(hash, id, token) {
+    return config().databaseURL + '/clubs/' + hash + (id ? '/' + encodeURIComponent(id) : '') + '.json' +
+      (token ? '?auth=' + encodeURIComponent(token) : '');
+  }
+
+  /** Короткая карточка турнира в списке клуба — без имён игроков и счёта. */
+  function indexEntry(t, uid) {
+    return {
+      uid: uid,
+      name: String(t.name || 'Американо').slice(0, 80),
+      players: t.players.length,
+      rounds: t.rounds.length,
+      status: t.status === 'finished' ? 'finished' : 'running',
+      createdAt: t.createdAt || Date.now(),
+      updatedAt: Date.now()
+    };
+  }
+
+  /** Список турниров клуба, свежие сверху. */
+  function clubList(limit) {
+    return clubHash().then(function (hash) {
+      if (!hash) return [];
+      var url = clubUrl(hash) + '?orderBy=' + encodeURIComponent('"updatedAt"') +
+        '&limitToLast=' + (limit || 30);
+      return fetch(url, { cache: 'no-store' }).then(readJson).then(function (data) {
+        if (!data) return [];
+        return Object.keys(data).map(function (id) {
+          var e = data[id];
+          e.id = id;
+          return e;
+        }).sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+      });
+    });
+  }
+
   /* --- Анонимная учётка организатора --------------------------------------- */
 
   function readAuth() {
     try { return JSON.parse(localStorage.getItem(AUTH_KEY)) || null; } catch (e) { return null; }
+  }
+
+  /** Кто мы для базы: по нему отличаем свои турниры от чужих в списке клуба. */
+  function myUid() {
+    var a = readAuth();
+    return a ? a.uid : null;
   }
 
   function writeAuth(a) {
@@ -169,7 +264,36 @@ window.App = window.App || {};
         .then(function () { return renewed; });
     }).then(function (renewed) {
       t.live.syncedAt = Date.now();
-      return { id: t.live.id, url: viewUrl(t.live.id), renewed: renewed };
+      return updateIndex(t).then(function () {
+        return { id: t.live.id, url: viewUrl(t.live.id), renewed: renewed };
+      });
+    });
+  }
+
+  /** Обновить карточку турнира в списке клуба (если код задан). */
+  function updateIndex(t) {
+    return clubHash().then(function (hash) {
+      if (!hash || !t.live || !t.live.id) return null;
+      return auth().then(function (a) {
+        return fetch(clubUrl(hash, t.live.id, a.idToken), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(indexEntry(t, a.uid))
+        }).then(readJson);
+      });
+    }).catch(function () { return null; });   // список — не повод ронять публикацию
+  }
+
+  /** Убрать турнир из облака: и запись, и карточку в клубе. */
+  function remove(t) {
+    if (!configured() || !t.live || !t.live.id) return Promise.resolve();
+    var id = t.live.id;
+    return auth().then(function (a) {
+      var jobs = [fetch(recordUrl(id, a.idToken), { method: 'DELETE' })];
+      return clubHash().then(function (hash) {
+        if (hash) jobs.push(fetch(clubUrl(hash, id, a.idToken), { method: 'DELETE' }));
+        return Promise.all(jobs);
+      });
     });
   }
 
@@ -280,6 +404,12 @@ window.App = window.App || {};
     publish: publish,
     pushSoon: pushSoon,
     stop: stop,
+    remove: remove,
+    clubCode: clubCode,
+    setClubCode: setClubCode,
+    suggestClubCode: suggestClubCode,
+    clubList: clubList,
+    myUid: myUid,
     subscribe: subscribe,
     fetchOnce: fetchOnce,
     viewUrl: viewUrl,
