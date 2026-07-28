@@ -126,8 +126,8 @@ window.App = window.App || {};
     return url.length > MAX_URL ? null : url;
   }
 
-  /** Текстовая сводка — для мессенджера. */
-  function summary(t) {
+  /** Текстовая сводка — для мессенджера. `urlOverride` подставляет ссылку трансляции. */
+  function summary(t, urlOverride) {
     var st = App.Stats.compute(t);
     var medals = ['🥇', '🥈', '🥉'];
     var lines = [];
@@ -148,15 +148,21 @@ window.App = window.App || {};
 
     if (!st.complete) lines.push('\nСыграно матчей: ' + st.done + ' из ' + st.total);
 
-    var url = link(t);
+    var url = urlOverride || link(t);
     if (url) { lines.push(''); lines.push(url); }
     return lines.join('\n');
   }
 
   function copy(text) {
+    // Clipboard API отказывает вне пользовательского жеста и в части браузеров —
+    // тогда пробуем старый способ через скрытое поле.
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text);
+      return navigator.clipboard.writeText(text).catch(function () { return legacyCopy(text); });
     }
+    return legacyCopy(text);
+  }
+
+  function legacyCopy(text) {
     return new Promise(function (resolve, reject) {
       var ta = document.createElement('textarea');
       ta.value = text;
