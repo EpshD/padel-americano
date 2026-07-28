@@ -11,7 +11,7 @@ window.App = window.App || {};
   'use strict';
 
   var U = App.U, Store = App.Store, Schedule = App.Schedule, Stats = App.Stats,
-    Share = App.Share, Timing = App.Timing;
+    Share = App.Share, Timing = App.Timing, Live = App.Live;
   var esc = U.esc, clamp = U.clamp;
 
   var LIMITS = {
@@ -33,7 +33,9 @@ window.App = window.App || {};
     roundIndex: 0,
     focus: null,        // подсвеченный игрок
     draft: null,        // черновик настроек нового турнира
-    readonly: false     // турнир открыт по ссылке
+    readonly: false,    // турнир открыт по ссылке
+    live: null,         // зритель: { id, mode, updatedAt, error }
+    liveUnsub: null     // отписка от потока обновлений
   };
 
   var root, modalRoot, lastScreenKey = '';
@@ -51,6 +53,17 @@ window.App = window.App || {};
     if (state.readonly || !state.t) return;
     state.t.currentRound = state.roundIndex;
     Store.save(state.t);
+    // Трансляция включена — досылаем изменения зрителям.
+    if (state.t.live && Live.configured()) Live.pushSoon(state.t, onLivePushed);
+  }
+
+  function onLivePushed(err, res) {
+    if (err) { U.toast('Не удалось обновить трансляцию', 'err'); return; }
+    Store.save(state.t);   // сохраняем отметку времени последней отправки
+    if (res && res.renewed) {
+      U.toast('Трансляция перезапущена — перешлите новую ссылку', 'err');
+      render();
+    }
   }
 
   function tournamentSub(t) {
@@ -380,12 +393,13 @@ window.App = window.App || {};
     var right = state.readonly
       ? themeButton()
       : '<button class="icon-btn" data-act="menu" aria-label="Меню турнира">⋯</button>';
-    var html = appbar({
-      back: 'home',
-      title: t.name,
-      sub: state.readonly ? 'Просмотр результатов' : tournamentSub(t),
-      right: right
-    });
+    var sub = tournamentSub(t);
+    if (state.live) sub = 'трансляция · ' + t.players.length + ' ' + U.plural(t.players.length, 'игрок', 'игрока', 'игроков');
+    else if (state.readonly) sub = 'Просмотр результатов';
+    else if (t.live) sub += ' · в эфире';
+
+    var html = appbar({ back: 'home', title: t.name, sub: sub, right: right });
+    if (state.live) html += liveBanner();
 
     if (state.tab === 'rounds') html += viewRounds();
     else if (state.tab === 'table') html += viewTable();
@@ -634,9 +648,12 @@ window.App = window.App || {};
     var html = '<main class="content content--tabbed">';
 
     if (state.readonly) {
-      html += '<div class="summary"><span class="summary__icon">🔗</span>' +
-        '<span>Турнир открыт по ссылке. Сохраните его на устройство, чтобы редактировать.</span></div>' +
-        '<button class="btn btn--primary btn--block" data-act="import-save">Сохранить к себе</button>';
+      html += '<div class="summary"><span class="summary__icon">' + (state.live ? '📡' : '🔗') + '</span><span>' +
+        (state.live
+          ? 'Это трансляция организатора. Можно сохранить копию себе — она перестанет обновляться.'
+          : 'Турнир открыт по ссылке. Сохраните его на устройство, чтобы редактировать.') +
+        '</span></div>' +
+        '<button class="btn btn--ghost btn--block" data-act="import-save">Сохранить копию себе</button>';
     }
 
     if (!st.done) {
@@ -736,7 +753,8 @@ window.App = window.App || {};
 
   function render() {
     var html;
-    if (state.screen === 'setup') html = viewSetup();
+    if (state.live && !state.t) html = viewLiveWaiting();
+    else if (state.screen === 'setup') html = viewSetup();
     else if (state.screen === 'players') html = viewPlayers();
     else if (state.screen === 'tournament' && state.t) html = viewTournament();
     else html = viewHome();
@@ -849,6 +867,9 @@ window.App = window.App || {};
       menuItem('timing', '⏱', Timing.enabled(t)
         ? 'Тайминг: старт ' + Timing.hhmm(new Date(t.timing.start))
         : 'Тайминг: выключен') +
+      (Live.configured()
+        ? menuItem('live', '📡', t.live ? 'Трансляция: идёт' : 'Трансляция: выключена')
+        : '') +
       menuItem('add-round', '➕', 'Добавить раунд') +
       menuItem('regen', '🔀', 'Перегенерировать расписание', !untouched) +
       (t.status === 'finished'
@@ -934,6 +955,31 @@ window.App = window.App || {};
       '<button class="stepper__btn" data-act="timing-inc" data-arg="' + field + '" ' +
         (value >= lim[1] ? 'disabled' : '') + ' aria-label="Больше">+</button>' +
       '</div>';
+  }
+
+  /** Управление трансляцией: ссылка для зрителей и остановка. */
+  function openLiveSheet() {
+    var t = state.t;
+    var on = !!(t.live && t.live.id);
+    openSheet(
+      sheetHead('Трансляция результатов', on
+        ? 'Зрители видят таблицу и раунды вживую, менять ничего не могут'
+        : 'Включите, чтобы поделиться ссылкой на живые результаты') +
+      '<div class="sheet__body">' +
+      (on
+        ? '<div class="live-link num">' + esc(Live.viewUrl(t.live.id)) + '</div>' +
+          '<div class="score-hint">Обновления уходят автоматически после каждого введённого счёта' +
+          (t.live.syncedAt ? ' · последняя отправка в ' + Timing.hhmmss(new Date(t.live.syncedAt)) : '') + '.</div>'
+        : '<div class="score-hint">Данные турнира отправятся в облако, а ссылка скопируется в буфер. ' +
+          'Ссылку можно открыть с любого устройства — правки доступны только вам.</div>') +
+      '</div>' +
+      '<div class="sheet__actions">' +
+      '<button class="btn btn--primary btn--lg btn--block" data-act="live-share">' +
+      (on ? '🔗 Скопировать ссылку' : '📡 Начать трансляцию') + '</button>' +
+      (on ? '<button class="btn btn--ghost btn--block" data-act="live-stop">Остановить трансляцию</button>' : '') +
+      '<button class="btn btn--ghost btn--block" data-act="sheet-close">Закрыть</button>' +
+      '</div>'
+    );
   }
 
   function openRankingSheet() {
@@ -1042,18 +1088,135 @@ window.App = window.App || {};
     return Timing.markRoundDone(state.t, index, now);
   }
 
+  /**
+   * Ссылка для зрителей: если трансляция настроена — публикуем текущее
+   * состояние и отдаём живую ссылку, иначе остаётся ссылка-снимок.
+   */
+  function shareableLink() {
+    if (!state.readonly && Live.configured()) {
+      return Live.publish(state.t).then(function (res) {
+        Store.save(state.t);
+        render();
+        return res.url;
+      });
+    }
+    var snapshot = Share.link(state.t);
+    return snapshot
+      ? Promise.resolve(snapshot)
+      : Promise.reject(new Error('Турнир слишком большой для ссылки — используйте экспорт'));
+  }
+
   function shareResults() {
-    Share.share(state.t).then(function (res) {
-      if (res === 'copied') U.toast('Результаты скопированы', 'ok');
-    }).catch(function () { U.toast('Не удалось поделиться', 'err'); });
+    shareableLink().then(function (url) {
+      var text = Share.summary(state.t, url);
+      if (navigator.share) {
+        return navigator.share({ title: 'Американо — ' + state.t.name, text: text })
+          .then(function () { return 'shared'; })
+          .catch(function (err) {
+            if (err && err.name === 'AbortError') return 'cancelled';
+            return Share.copy(text).then(function () { return 'copied'; });
+          });
+      }
+      return Share.copy(text).then(function () { return 'copied'; }, function () { return 'failed'; });
+    }).then(function (res) {
+      if (res === 'copied') U.toast('Результаты и ссылка скопированы', 'ok');
+      else if (res === 'failed') U.toast('Не удалось скопировать — ссылка в меню «Трансляция»', 'err');
+    }).catch(function (err) {
+      U.toast(err && err.message ? err.message : 'Не удалось поделиться', 'err');
+    });
   }
 
   function copyLink() {
-    var url = Share.link(state.t);
-    if (!url) { U.toast('Турнир слишком большой для ссылки — используйте экспорт', 'err'); return; }
-    Share.copy(url)
-      .then(function () { U.toast('Ссылка скопирована', 'ok'); })
-      .catch(function () { U.toast('Не удалось скопировать', 'err'); });
+    shareableLink().then(function (url) {
+      return Share.copy(url).then(
+        function () { U.toast(state.t.live ? 'Ссылка на трансляцию скопирована' : 'Ссылка скопирована', 'ok'); },
+        function () { U.toast('Не удалось скопировать — ссылка в меню «Трансляция»', 'err'); }
+      );
+    }).catch(function (err) {
+      U.toast(err && err.message ? err.message : 'Не удалось подготовить ссылку', 'err');
+    });
+  }
+
+  /* --- Зритель: живой просмотр по ссылке ----------------------------------- */
+
+  /**
+   * Открытие ссылки трансляции. Данные приходят потоком, поэтому страницу
+   * обновлять не нужно: таблица и раунды меняются сами, а после «Завершить
+   * турнир» у зрителя появляются итоги.
+   */
+  function startViewing(id) {
+    state.readonly = true;
+    state.screen = 'tournament';
+    state.tab = 'table';
+    state.t = null;
+    state.live = { id: id, mode: 'connecting', updatedAt: null, error: null };
+
+    if (!Live.configured()) {
+      state.live.error = 'Трансляции не настроены в этой версии приложения.';
+      render();
+      return;
+    }
+    render();
+
+    if (state.liveUnsub) state.liveUnsub();
+    state.liveUnsub = Live.subscribe(id, {
+      onData: function (t, updatedAt) {
+        var keepRound = state.roundIndex;
+        state.t = t;
+        state.roundIndex = clamp(keepRound, 0, Math.max(0, t.rounds.length - 1));
+        state.live.updatedAt = updatedAt;
+        state.live.error = null;
+        if (state.live.mode === 'connecting') state.live.mode = 'live';
+        render();
+      },
+      onMode: function (mode) {
+        state.live.mode = mode;
+        render();
+      },
+      onMissing: function () {
+        state.live.error = 'Трансляция не найдена — возможно, организатор её ещё не начал.';
+        render();
+      },
+      onError: function () {
+        state.live.error = 'Нет связи с трансляцией, пробуем снова…';
+        render();
+      }
+    });
+  }
+
+  function stopViewing() {
+    if (state.liveUnsub) state.liveUnsub();
+    state.liveUnsub = null;
+    state.live = null;
+  }
+
+  /** Экран ожидания, пока не пришли первые данные. */
+  function viewLiveWaiting() {
+    var html = appbar({ back: 'home', title: 'Трансляция', sub: 'подключаемся…', right: themeButton() });
+    html += '<main class="content">';
+    html += '<div class="empty"><span class="empty__icon">📡</span>' +
+      (state.live && state.live.error
+        ? esc(state.live.error)
+        : 'Подключаемся к трансляции турнира.<br>Результаты появятся здесь автоматически.') +
+      '</div>';
+    html += '<button class="btn btn--ghost btn--block" data-act="home">На главную</button>';
+    html += '</main>';
+    return html;
+  }
+
+  /** Полоса состояния трансляции у зрителя. */
+  function liveBanner() {
+    if (!state.live) return '';
+    var mode = state.live.mode;
+    var text = state.live.error ? state.live.error
+      : (state.t && state.t.status === 'finished'
+        ? 'Турнир завершён — это итоговые результаты'
+        : (mode === 'poll' ? 'Обновляется каждые 15 секунд' : 'Результаты обновляются вживую'));
+    var stamp = state.live.updatedAt ? ' · ' + Timing.hhmmss(new Date(state.live.updatedAt)) : '';
+    return '<div class="live-banner' + (state.live.error ? ' is-error' : '') + '">' +
+      '<span class="live-banner__dot"></span>' +
+      '<span>' + esc(text + stamp) + '</span>' +
+      '</div>';
   }
 
   function applyTheme(name) {
@@ -1068,7 +1231,8 @@ window.App = window.App || {};
   var ACTIONS = {
     /* Общее */
     home: function () {
-      if (state.readonly) { Share.clearHash(); state.readonly = false; state.t = null; }
+      if (state.live) { stopViewing(); Share.clearHash(); state.readonly = false; state.t = null; }
+      else if (state.readonly) { Share.clearHash(); state.readonly = false; state.t = null; }
       state.screen = 'home';
       state.focus = null;
       render();
@@ -1163,6 +1327,26 @@ window.App = window.App || {};
     rename: function () { openRenameSheet(); },
     ranking: function () { openRankingSheet(); },
     timing: function () { openTimingSheet(); },
+    live: function () { openLiveSheet(); },
+    'live-share': function () {
+      closeSheet();
+      copyLink();
+    },
+    'live-stop': function () {
+      closeSheet();
+      confirmSheet({
+        title: 'Остановить трансляцию?',
+        text: 'Ссылка перестанет обновляться, зрители останутся на последнем состоянии. Счёт и таблица не изменятся.',
+        ok: 'Остановить',
+        danger: true,
+        onOk: function () {
+          Live.stop(state.t);
+          persist();
+          render();
+          U.toast('Трансляция остановлена');
+        }
+      });
+    },
     'timing-inc': function (arg) { changeTiming(arg, +1); },
     'timing-dec': function (arg) { changeTiming(arg, -1); },
     'timing-enable': function () {
@@ -1287,13 +1471,15 @@ window.App = window.App || {};
     /* Импорт по ссылке */
     'import-save': function () {
       var t = state.t;
+      stopViewing();          // копия живёт своей жизнью, поток больше не нужен
       t.imported = false;
       t.id = U.uid();
+      delete t.live;          // чужую трансляцию мы продолжать не можем
       Store.save(t);
       state.readonly = false;
       Share.clearHash();
       render();
-      U.toast('Турнир сохранён на устройстве', 'ok');
+      U.toast('Копия сохранена на устройстве', 'ok');
     },
 
     /* Служебное */
@@ -1433,6 +1619,38 @@ window.App = window.App || {};
     if (updated) box.outerHTML = updated.outerHTML;
   }
 
+  /** Вставили ссылку трансляции или снимка в открытую вкладку. */
+  function onHashChange() {
+    var liveId = Live.idFromHash();
+    if (liveId) {
+      if (state.live && state.live.id === liveId) return;
+      stopViewing();
+      startViewing(liveId);
+      return;
+    }
+
+    var shared = Share.readFromHash();
+    if (shared) {
+      stopViewing();
+      state.t = shared;
+      state.readonly = true;
+      state.screen = 'tournament';
+      state.tab = 'results';
+      state.roundIndex = 0;
+      render();
+      return;
+    }
+
+    // Хеш очистили, а мы смотрели чужой турнир — возвращаемся к своим.
+    if (state.live || state.readonly) {
+      stopViewing();
+      state.readonly = false;
+      state.t = null;
+      state.screen = 'home';
+      render();
+    }
+  }
+
   function onKeydown(e) {
     if (e.key === 'Escape' && modalRoot.innerHTML) closeSheet();
     if (e.key === 'Enter' && e.target.matches && e.target.matches('#rename-input')) ACTIONS['rename-apply']();
@@ -1453,7 +1671,13 @@ window.App = window.App || {};
     document.addEventListener('input', onInput);
     document.addEventListener('change', onFile);
     document.addEventListener('keydown', onKeydown);
+    // Ссылку часто вставляют в уже открытую вкладку: меняется только хеш,
+    // страница не перезагружается — реагируем сами.
+    window.addEventListener('hashchange', onHashChange);
     setInterval(tickClock, 1000);
+
+    var liveId = Live.idFromHash();
+    if (liveId) { startViewing(liveId); return; }
 
     var shared = Share.readFromHash();
     if (shared) {
