@@ -496,6 +496,8 @@ textarea.input { padding: var(--sp-3) var(--sp-4); min-height: 180px; line-heigh
   word-break: break-all;
   text-align: center;
 }
+/* Тап по ссылке выделяет её целиком — чтобы скопировать вручную одним движением. */
+.live-link--select { user-select: all; -webkit-user-select: all; }
 
 /* --- Тайминг --------------------------------------------------------------- */
 /* Состояние читается цветом всей полосы: на корте её видно боковым зрением. */

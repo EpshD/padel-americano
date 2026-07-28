@@ -957,6 +957,24 @@ window.App = window.App || {};
       '</div>';
   }
 
+  /**
+   * Запасной путь, когда браузер отказал в буфере обмена: показываем ссылку
+   * целиком. Повторное нажатие «Скопировать» уже идёт прямо из жеста, поэтому
+   * обычно срабатывает.
+   */
+  var pendingLink = null;
+  function openLinkSheet(url) {
+    pendingLink = url;
+    openSheet(
+      sheetHead('Ссылка для зрителей', 'Браузер не дал скопировать сам — нажмите ещё раз или выделите вручную') +
+      '<div class="sheet__body"><div class="live-link live-link--select num">' + esc(url) + '</div></div>' +
+      '<div class="sheet__actions">' +
+      '<button class="btn btn--primary btn--lg btn--block" data-act="copy-again">Скопировать</button>' +
+      '<button class="btn btn--ghost btn--block" data-act="sheet-close">Закрыть</button>' +
+      '</div>'
+    );
+  }
+
   /** Управление трансляцией: ссылка для зрителей и остановка. */
   function openLiveSheet() {
     var t = state.t;
@@ -1089,52 +1107,61 @@ window.App = window.App || {};
   }
 
   /**
-   * Ссылка для зрителей: если трансляция настроена — публикуем текущее
-   * состояние и отдаём живую ссылку, иначе остаётся ссылка-снимок.
+   * Ссылка для зрителей — синхронно, без ожидания сети.
+   *
+   * Буфер обмена и системное «Поделиться» доступны только пока браузер считает
+   * жест пользователя действующим, а публикация занимает секунду-две. Поэтому
+   * ссылку собираем сразу (идентификатор трансляции генерируется на устройстве),
+   * а данные отправляем следом.
    */
   function shareableLink() {
-    if (!state.readonly && Live.configured()) {
-      return Live.publish(state.t).then(function (res) {
-        Store.save(state.t);
-        render();
-        return res.url;
-      });
-    }
-    var snapshot = Share.link(state.t);
-    return snapshot
-      ? Promise.resolve(snapshot)
-      : Promise.reject(new Error('Турнир слишком большой для ссылки — используйте экспорт'));
+    if (!state.readonly && Live.configured()) return Live.viewUrl(Live.ensureId(state.t));
+    return Share.link(state.t);   // null, если турнир не помещается в адрес
+  }
+
+  /** Отправка состояния вдогонку за уже отданной ссылкой. */
+  function publishInBackground() {
+    if (state.readonly || !Live.configured() || !state.t.live) return;
+    Live.publish(state.t).then(function (res) {
+      Store.save(state.t);
+      if (res.renewed) U.toast('Трансляция перезапущена — перешлите новую ссылку', 'err');
+      render();
+    }).catch(function () {
+      U.toast('Ссылка скопирована, но данные не ушли — проверьте связь', 'err');
+    });
   }
 
   function shareResults() {
-    shareableLink().then(function (url) {
-      var text = Share.summary(state.t, url);
-      if (navigator.share) {
-        return navigator.share({ title: 'Американо — ' + state.t.name, text: text })
-          .then(function () { return 'shared'; })
-          .catch(function (err) {
-            if (err && err.name === 'AbortError') return 'cancelled';
-            return Share.copy(text).then(function () { return 'copied'; });
-          });
-      }
-      return Share.copy(text).then(function () { return 'copied'; }, function () { return 'failed'; });
-    }).then(function (res) {
-      if (res === 'copied') U.toast('Результаты и ссылка скопированы', 'ok');
-      else if (res === 'failed') U.toast('Не удалось скопировать — ссылка в меню «Трансляция»', 'err');
-    }).catch(function (err) {
-      U.toast(err && err.message ? err.message : 'Не удалось поделиться', 'err');
-    });
+    var url = shareableLink();
+    if (!url) { U.toast('Турнир слишком большой для ссылки — используйте экспорт', 'err'); return; }
+    var text = Share.summary(state.t, url);
+
+    if (navigator.share) {
+      navigator.share({ title: 'Американо — ' + state.t.name, text: text }).catch(function (err) {
+        if (err && err.name === 'AbortError') return;
+        Share.copy(text).then(
+          function () { U.toast('Результаты и ссылка скопированы', 'ok'); },
+          function () { openLinkSheet(url); }
+        );
+      });
+    } else {
+      Share.copy(text).then(
+        function () { U.toast('Результаты и ссылка скопированы', 'ok'); },
+        function () { openLinkSheet(url); }
+      );
+    }
+    publishInBackground();
   }
 
   function copyLink() {
-    shareableLink().then(function (url) {
-      return Share.copy(url).then(
-        function () { U.toast(state.t.live ? 'Ссылка на трансляцию скопирована' : 'Ссылка скопирована', 'ok'); },
-        function () { U.toast('Не удалось скопировать — ссылка в меню «Трансляция»', 'err'); }
-      );
-    }).catch(function (err) {
-      U.toast(err && err.message ? err.message : 'Не удалось подготовить ссылку', 'err');
-    });
+    var url = shareableLink();
+    if (!url) { U.toast('Турнир слишком большой для ссылки — используйте экспорт', 'err'); return; }
+
+    Share.copy(url).then(
+      function () { U.toast(state.t.live ? 'Ссылка на трансляцию скопирована' : 'Ссылка скопирована', 'ok'); },
+      function () { openLinkSheet(url); }   // буфер запрещён — показываем ссылку целиком
+    );
+    publishInBackground();
   }
 
   /* --- Зритель: живой просмотр по ссылке ----------------------------------- */
@@ -1331,6 +1358,13 @@ window.App = window.App || {};
     'live-share': function () {
       closeSheet();
       copyLink();
+    },
+    'copy-again': function () {
+      if (!pendingLink) { closeSheet(); return; }
+      Share.copy(pendingLink).then(
+        function () { closeSheet(); U.toast('Ссылка скопирована', 'ok'); },
+        function () { U.toast('Браузер не разрешает копирование — выделите ссылку вручную', 'err'); }
+      );
     },
     'live-stop': function () {
       closeSheet();

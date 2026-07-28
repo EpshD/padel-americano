@@ -128,6 +128,18 @@ window.App = window.App || {};
   }
 
   /**
+   * Идентификатор трансляции, не дожидаясь сети.
+   *
+   * Он генерируется на устройстве, поэтому ссылку можно отдать (и положить в
+   * буфер) сразу по нажатию кнопки, пока браузер ещё считает жест пользователя
+   * действующим. Отправка данных идёт следом.
+   */
+  function ensureId(t) {
+    if (!t.live || !t.live.id) startFresh(t);
+    return t.live.id;
+  }
+
+  /**
    * Отправить текущее состояние турнира. Возвращает ссылку для зрителей и
    * признак `renewed` — трансляцию пришлось начать заново.
    *
@@ -264,6 +276,7 @@ window.App = window.App || {};
 
   App.Live = {
     configured: configured,
+    ensureId: ensureId,
     publish: publish,
     pushSoon: pushSoon,
     stop: stop,
